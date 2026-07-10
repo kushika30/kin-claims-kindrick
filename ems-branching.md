@@ -55,15 +55,17 @@ The function checks conditions in this exact order:
 4. Else if `mh3 = true`, go to the Step 14-style windows check.
 5. Else if `tree_on_home = true`, go to the Step 14-style windows check.
 6. Else if `tile_roof = true`, go to the Step 14-style windows check.
-7. Else if `rsps = false`, return `both`.
-8. Else count interior rooms:
-   `0` or `1` room -> Step 14-style windows check
-   `2+` rooms -> Step 15-style windows check
+7. If `rsps = false`, do not auto-return `both`.
+   Continue to a windows/doors check so the final result can distinguish:
+   `board_up_only`, `roof_tarping_only`, or `both`
+8. If `rsps = true`, use interior room count to determine roof-tarping eligibility:
+   `0` or `1` room -> no roof tarping, but still perform the windows/doors check
+   `2+` rooms -> roof tarping is eligible, then perform the windows/doors check
 9. Windows check result:
-   Step 14 path:
+   No roof tarping eligible:
    `windows_doors_damaged = true` -> `board_up_only`
    `windows_doors_damaged = false` -> `none`
-   Step 15 path:
+   Roof tarping eligible:
    `windows_doors_damaged = true` -> `both`
    `windows_doors_damaged = false` -> `roof_tarping_only`
 
@@ -90,11 +92,14 @@ flowchart TD
     G -- "Yes" --> W14
     G -- "No" --> H{"RSPS = false?"}
 
-    H -- "Yes" --> Z18a["ems_path = both / next_step = 18"]
+    H -- "Yes" --> R1{"Windows or doors damaged?"}
     H -- "No" --> I{"Interior rooms <= 1?"}
 
     I -- "Yes" --> W14{"Windows or doors damaged?"}
     I -- "No" --> W15{"Windows or doors damaged?"}
+
+    R1 -- "Yes" --> Z18a["ems_path = both or board_up_only depending on roof-only vs mixed damage rules"]
+    R1 -- "No" --> Z17a["ems_path = roof_tarping_only when only roof damage is present"]
 
     W14 -- "Yes" --> Z16["ems_path = board_up_only / next_step = 16"]
     W14 -- "No" --> Z20c["ems_path = none / next_step = 20"]
@@ -113,7 +118,7 @@ Examples:
 
 - If `tree_on_home = true`, the function already routes into the Step 14-style branch.
 - If `ho6 = true`, the function never uses room count to decide Step 14 vs Step 15.
-- If `tile_roof = true` and `windows_doors_damaged = false`, the function returns `none`, even if there are multiple interior rooms.
+- The intended RSPS-false behavior is not "auto both." It should still check windows/doors before deciding between board-up, roof tarping, or both.
 
 ## Required Headers
 
@@ -267,7 +272,7 @@ Expected:
 }
 ```
 
-### Case 5: `both` because RSPS is false
+### Case 5: RSPS false should still go through a windows/doors check
 
 ```json
 {
@@ -284,14 +289,15 @@ Expected:
 }
 ```
 
-Expected:
+Expected under the intended business rules:
 
-```json
-{
-  "ems_path": "both",
-  "next_step": 18
-}
-```
+- if this is roof-only damage with no windows/doors damage -> `roof_tarping_only`
+- if windows/doors damage is present and roof damage is also present -> `both`
+- if only windows/doors damage is present -> `board_up_only`
+
+Note:
+
+The currently deployed function may still return `both` immediately when `rsps = false`. If so, that is a logic gap to be corrected in code, not the intended business rule.
 
 ### Case 6: `none` from one-room branch without windows damage
 
@@ -480,11 +486,10 @@ When testing through Regal:
 | C | within 7 days | Wind | false | false | false | false | true | 2+ | false | `roof_tarping_only / 17` |
 | D | within 7 days | Wind | false | false | false | false | true | 2+ | true | `both / 18` |
 | E | within 7 days | Wind | true | false | false | false | true | 2+ | true | `board_up_only / 16` |
-| F | within 7 days | Wind | false | false | false | false | false | 1 | false | `both / 18` |
+| F | within 7 days | Wind | false | false | false | false | false | 1 | false | `roof_tarping_only / 17` under intended rules |
 | G | older than 7 days | Wind | any | any | any | any | any | any | any | `none / 20` |
 | H | within 7 days | not Wind | any | any | any | any | any | any | any | `none / 20` |
 
 ## File Location
 
 - [kindrick_ems_branching_test_guide.md](/Users/kushika/Documents/New%20project/kindrick_ems_branching_test_guide.md)
-
