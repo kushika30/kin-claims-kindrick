@@ -1,19 +1,53 @@
 # Kindrick EMS Branching Test Guide
 
-This guide documents how [`kindrick_ems_branching_function.js`](/Users/kushika/Documents/New%20project/kindrick_ems_branching_function.js) makes its decision, in the exact order the function evaluates inputs.
+This guide documents how the current Twilio EMS function works and how to test every branch using Postman or Regal SMS test logic.
 
-## Outputs
+Primary implementation:
 
-The function returns one of these final paths:
+- [kindrick_ems_branching_function.js](/Users/kushika/Documents/New%20project/kindrick_ems_branching_function.js)
 
-- `step_16` -> `board_up`
-- `step_17` -> `roof_tarping`
-- `step_18` -> `board_up, roof_tarping`
-- `step_20` -> `none`
+If you are using the newer deployed Twilio function with debug output, this guide matches that behavior:
+
+- Response shape uses `ems_path`, `next_step`, and `reason`
+- `DEBUG_MODE=true` adds a `debug` block
+- `current_time` can be ISO format or Regal's human-readable format like `Friday, July 10, 2026 at 03:04:56 PM UTC`
+
+## Final Outputs
+
+The function returns one of these EMS paths:
+
+- `none` -> `next_step: 20`
+- `board_up_only` -> `next_step: 16`
+- `roof_tarping_only` -> `next_step: 17`
+- `both` -> `next_step: 18`
+
+## Response Shape
+
+Successful responses look like:
+
+```json
+{
+  "ems_path": "board_up_only",
+  "next_step": 16,
+  "reason": "Step 14 -> windows/doors damaged"
+}
+```
+
+When `DEBUG_MODE=true`, the response also includes:
+
+```json
+{
+  "debug": {
+    "received": { "...": "raw request payload" },
+    "normalized": { "...": "normalized booleans and parsed values" },
+    "routed_to": "step14"
+  }
+}
+```
 
 ## Decision Order
 
-The function checks conditions in this order:
+The function checks conditions in this exact order:
 
 1. Loss date must be within 7 days.
 2. Loss type must be `Wind`.
@@ -21,27 +55,27 @@ The function checks conditions in this order:
 4. Else if `mh3 = true`, go to the Step 14-style windows check.
 5. Else if `tree_on_home = true`, go to the Step 14-style windows check.
 6. Else if `tile_roof = true`, go to the Step 14-style windows check.
-7. Else if `rsps = false`, return `step_18`.
+7. Else if `rsps = false`, return `both`.
 8. Else count interior rooms:
-   - `0` or `1` room -> Step 14-style windows check
-   - `2+` rooms -> Step 15-style windows check
+   `0` or `1` room -> Step 14-style windows check
+   `2+` rooms -> Step 15-style windows check
 9. Windows check result:
-   - Step 14 path:
-     - `windows_doors_damaged = true` -> `step_16`
-     - `windows_doors_damaged = false` -> `step_20`
-   - Step 15 path:
-     - `windows_doors_damaged = true` -> `step_18`
-     - `windows_doors_damaged = false` -> `step_17`
+   Step 14 path:
+   `windows_doors_damaged = true` -> `board_up_only`
+   `windows_doors_damaged = false` -> `none`
+   Step 15 path:
+   `windows_doors_damaged = true` -> `both`
+   `windows_doors_damaged = false` -> `roof_tarping_only`
 
 ## Mermaid Flowchart
 
 ```mermaid
 flowchart TD
     A["Start"] --> B{"Loss date within 7 days?"}
-    B -- "No" --> Z20a["step_20 / none"]
+    B -- "No" --> Z20a["ems_path = none / next_step = 20"]
     B -- "Yes" --> C{"Loss type = Wind?"}
 
-    C -- "No" --> Z20b["step_20 / none"]
+    C -- "No" --> Z20b["ems_path = none / next_step = 20"]
     C -- "Yes" --> D{"HO6 = true?"}
 
     D -- "Yes" --> W14
@@ -56,38 +90,61 @@ flowchart TD
     G -- "Yes" --> W14
     G -- "No" --> H{"RSPS = false?"}
 
-    H -- "Yes" --> Z18a["step_18 / board_up, roof_tarping"]
+    H -- "Yes" --> Z18a["ems_path = both / next_step = 18"]
     H -- "No" --> I{"Interior rooms <= 1?"}
 
     I -- "Yes" --> W14{"Windows or doors damaged?"}
     I -- "No" --> W15{"Windows or doors damaged?"}
 
-    W14 -- "Yes" --> Z16["step_16 / board_up"]
-    W14 -- "No" --> Z20c["step_20 / none"]
+    W14 -- "Yes" --> Z16["ems_path = board_up_only / next_step = 16"]
+    W14 -- "No" --> Z20c["ems_path = none / next_step = 20"]
 
-    W15 -- "Yes" --> Z18b["step_18 / board_up, roof_tarping"]
-    W15 -- "No" --> Z17["step_17 / roof_tarping"]
+    W15 -- "Yes" --> Z18b["ems_path = both / next_step = 18"]
+    W15 -- "No" --> Z17["ems_path = roof_tarping_only / next_step = 17"]
 ```
 
-## Important Testing Note
+## Important Testing Notes
 
 This function is first-match wins.
 
 That means if an earlier condition is already true, changing a later condition may do nothing.
 
-Example:
+Examples:
 
 - If `tree_on_home = true`, the function already routes into the Step 14-style branch.
-- Changing `ho6` from `false` to `true` will not change the result, because the function never needs `ho6` anymore once an earlier true condition already set the branch.
+- If `ho6 = true`, the function never uses room count to decide Step 14 vs Step 15.
+- If `tile_roof = true` and `windows_doors_damaged = false`, the function returns `none`, even if there are multiple interior rooms.
 
-## Minimal Test Payloads
+## Required Headers
 
-Use the same headers each time:
+Use these headers for direct testing:
 
 - `Content-Type: application/json`
 - `x-regal-secret: <your secret>`
 
-Base values used below:
+Optional for debugging:
+
+- Set Twilio environment variable `DEBUG_MODE=true`
+
+## Supported `current_time` Formats
+
+The current function accepts both:
+
+ISO format:
+
+```text
+2026-07-10T14:00:00Z
+```
+
+Regal-style human-readable format:
+
+```text
+Friday, July 10, 2026 at 03:04:56 PM UTC
+```
+
+## Base Payload
+
+Use this as a starting point:
 
 ```json
 {
@@ -99,14 +156,14 @@ Base values used below:
   "tree_on_home": false,
   "tile_roof": "false",
   "rsps": "true",
-  "windows_doors_damaged": false,
-  "collected_interior_damage": "kitchen"
+  "interior_damage": "kitchen",
+  "windows_doors_damaged": false
 }
 ```
 
-## Copy-Paste Cases
+## Copy-Paste Test Cases
 
-### Case 1: `step_20` because loss date is too old
+### Case 1: `none` because loss date is too old
 
 ```json
 {
@@ -118,8 +175,8 @@ Base values used below:
   "tree_on_home": false,
   "tile_roof": "false",
   "rsps": "true",
-  "windows_doors_damaged": true,
-  "collected_interior_damage": "kitchen,bedroom"
+  "interior_damage": "kitchen,bedroom",
+  "windows_doors_damaged": true
 }
 ```
 
@@ -127,12 +184,12 @@ Expected:
 
 ```json
 {
-  "path": "step_20",
-  "recommendation": "none"
+  "ems_path": "none",
+  "next_step": 20
 }
 ```
 
-### Case 2: `step_20` because loss type is not wind
+### Case 2: `none` because loss type is not wind
 
 ```json
 {
@@ -144,8 +201,8 @@ Expected:
   "tree_on_home": false,
   "tile_roof": "false",
   "rsps": "true",
-  "windows_doors_damaged": true,
-  "collected_interior_damage": "kitchen,bedroom"
+  "interior_damage": "kitchen,bedroom",
+  "windows_doors_damaged": true
 }
 ```
 
@@ -153,12 +210,12 @@ Expected:
 
 ```json
 {
-  "path": "step_20",
-  "recommendation": "none"
+  "ems_path": "none",
+  "next_step": 20
 }
 ```
 
-### Case 3: `step_16` from HO6 path
+### Case 3: `board_up_only` from HO6 path
 
 ```json
 {
@@ -170,8 +227,8 @@ Expected:
   "tree_on_home": false,
   "tile_roof": "false",
   "rsps": "true",
-  "windows_doors_damaged": true,
-  "collected_interior_damage": "kitchen,bedroom"
+  "interior_damage": "kitchen,bedroom",
+  "windows_doors_damaged": true
 }
 ```
 
@@ -179,12 +236,12 @@ Expected:
 
 ```json
 {
-  "path": "step_16",
-  "recommendation": "board_up"
+  "ems_path": "board_up_only",
+  "next_step": 16
 }
 ```
 
-### Case 4: `step_20` from HO6 path without windows damage
+### Case 4: `none` from HO6 path without windows damage
 
 ```json
 {
@@ -196,8 +253,8 @@ Expected:
   "tree_on_home": false,
   "tile_roof": "false",
   "rsps": "true",
-  "windows_doors_damaged": false,
-  "collected_interior_damage": "kitchen,bedroom"
+  "interior_damage": "kitchen,bedroom",
+  "windows_doors_damaged": false
 }
 ```
 
@@ -205,12 +262,12 @@ Expected:
 
 ```json
 {
-  "path": "step_20",
-  "recommendation": "none"
+  "ems_path": "none",
+  "next_step": 20
 }
 ```
 
-### Case 5: `step_18` because RSPS is false
+### Case 5: `both` because RSPS is false
 
 ```json
 {
@@ -222,8 +279,8 @@ Expected:
   "tree_on_home": false,
   "tile_roof": "false",
   "rsps": "false",
-  "windows_doors_damaged": false,
-  "collected_interior_damage": "kitchen"
+  "interior_damage": "kitchen",
+  "windows_doors_damaged": false
 }
 ```
 
@@ -231,12 +288,12 @@ Expected:
 
 ```json
 {
-  "path": "step_18",
-  "recommendation": "board_up, roof_tarping"
+  "ems_path": "both",
+  "next_step": 18
 }
 ```
 
-### Case 6: `step_20` from one-room branch without windows damage
+### Case 6: `none` from one-room branch without windows damage
 
 ```json
 {
@@ -248,8 +305,8 @@ Expected:
   "tree_on_home": false,
   "tile_roof": "false",
   "rsps": "true",
-  "windows_doors_damaged": false,
-  "collected_interior_damage": "kitchen"
+  "interior_damage": "kitchen",
+  "windows_doors_damaged": false
 }
 ```
 
@@ -257,12 +314,12 @@ Expected:
 
 ```json
 {
-  "path": "step_20",
-  "recommendation": "none"
+  "ems_path": "none",
+  "next_step": 20
 }
 ```
 
-### Case 7: `step_16` from one-room branch with windows damage
+### Case 7: `board_up_only` from one-room branch with windows damage
 
 ```json
 {
@@ -274,8 +331,8 @@ Expected:
   "tree_on_home": false,
   "tile_roof": "false",
   "rsps": "true",
-  "windows_doors_damaged": true,
-  "collected_interior_damage": "kitchen"
+  "interior_damage": "kitchen",
+  "windows_doors_damaged": true
 }
 ```
 
@@ -283,12 +340,12 @@ Expected:
 
 ```json
 {
-  "path": "step_16",
-  "recommendation": "board_up"
+  "ems_path": "board_up_only",
+  "next_step": 16
 }
 ```
 
-### Case 8: `step_17` from multi-room branch without windows damage
+### Case 8: `roof_tarping_only` from multi-room branch without windows damage
 
 ```json
 {
@@ -300,8 +357,8 @@ Expected:
   "tree_on_home": false,
   "tile_roof": "false",
   "rsps": "true",
-  "windows_doors_damaged": false,
-  "collected_interior_damage": "kitchen,bedroom"
+  "interior_damage": "kitchen,bedroom",
+  "windows_doors_damaged": false
 }
 ```
 
@@ -309,12 +366,12 @@ Expected:
 
 ```json
 {
-  "path": "step_17",
-  "recommendation": "roof_tarping"
+  "ems_path": "roof_tarping_only",
+  "next_step": 17
 }
 ```
 
-### Case 9: `step_18` from multi-room branch with windows damage
+### Case 9: `both` from multi-room branch with windows damage
 
 ```json
 {
@@ -326,8 +383,8 @@ Expected:
   "tree_on_home": false,
   "tile_roof": "false",
   "rsps": "true",
-  "windows_doors_damaged": true,
-  "collected_interior_damage": "kitchen,bedroom"
+  "interior_damage": "kitchen,bedroom",
+  "windows_doors_damaged": true
 }
 ```
 
@@ -335,28 +392,99 @@ Expected:
 
 ```json
 {
-  "path": "step_18",
-  "recommendation": "board_up, roof_tarping"
+  "ems_path": "both",
+  "next_step": 18
 }
 ```
 
-## Quick Toggle Matrix
+### Case 10: Regal-style `current_time` string parses correctly
 
-If you want the smallest possible set of manual tests, use this matrix:
+```json
+{
+  "loss_date": "2026-07-05",
+  "current_time": "Friday, July 10, 2026 at 03:04:56 PM UTC",
+  "loss_type": "Wind",
+  "ho6": "false",
+  "mh3": "false",
+  "tree_on_home": false,
+  "tile_roof": "false",
+  "rsps": "true",
+  "interior_damage": "",
+  "windows_doors_damaged": false
+}
+```
+
+Expected:
+
+```json
+{
+  "ems_path": "none",
+  "next_step": 20
+}
+```
+
+## Debug Mode: What To Look For
+
+When `DEBUG_MODE=true`, compare these three parts of the response:
+
+1. `debug.received`
+   This is the raw incoming request body.
+
+2. `debug.normalized`
+   This shows the booleans after normalization and the parsed date values.
+
+3. `debug.routed_to`
+   This tells you whether the function chose:
+   - `step14`
+   - `step15`
+   - `direct_both`
+
+Example debug interpretation:
+
+```json
+{
+  "debug": {
+    "normalized": {
+      "ho6": true,
+      "tree_on_home": true,
+      "windows_doors_damaged": true,
+      "room_count": 2,
+      "days_since_loss": 4
+    },
+    "routed_to": "step14"
+  }
+}
+```
+
+That means:
+
+- An early flag forced the Step 14 branch
+- Room count no longer matters
+- If `windows_doors_damaged = true`, the final result becomes `board_up_only`
+
+## Regal SMS Testing Notes
+
+When testing through Regal:
+
+- The action payload should still use `{{variables.variable_name}}` and `{{contact.customProperties...}}`
+- The prompt may use square-bracket internal state like `[collected_loss_date]`, but the custom action payload should not
+- If the function returns HTTP 400, your prompt should fall back to Step 20
+- If Regal sends a human-readable `{{current_time}}`, the current Twilio function should now parse it
+
+## Quick Matrix
 
 | Test | loss_date | loss_type | ho6 | mh3 | tree_on_home | tile_roof | rsps | interior rooms | windows_doors_damaged | Expected |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| A | within 7 days | Wind | false | false | false | false | true | 1 | false | `step_20` |
-| B | within 7 days | Wind | false | false | false | false | true | 1 | true | `step_16` |
-| C | within 7 days | Wind | false | false | false | false | true | 2+ | false | `step_17` |
-| D | within 7 days | Wind | false | false | false | false | true | 2+ | true | `step_18` |
-| E | within 7 days | Wind | true | false | false | false | true | 2+ | true | `step_16` |
-| F | within 7 days | Wind | false | false | false | false | false | 1 | false | `step_18` |
-| G | older than 7 days | Wind | any | any | any | any | any | any | any | `step_20` |
-| H | within 7 days | not Wind | any | any | any | any | any | any | any | `step_20` |
+| A | within 7 days | Wind | false | false | false | false | true | 1 | false | `none / 20` |
+| B | within 7 days | Wind | false | false | false | false | true | 1 | true | `board_up_only / 16` |
+| C | within 7 days | Wind | false | false | false | false | true | 2+ | false | `roof_tarping_only / 17` |
+| D | within 7 days | Wind | false | false | false | false | true | 2+ | true | `both / 18` |
+| E | within 7 days | Wind | true | false | false | false | true | 2+ | true | `board_up_only / 16` |
+| F | within 7 days | Wind | false | false | false | false | false | 1 | false | `both / 18` |
+| G | older than 7 days | Wind | any | any | any | any | any | any | any | `none / 20` |
+| H | within 7 days | not Wind | any | any | any | any | any | any | any | `none / 20` |
 
-## Where To Find It
-
-This file lives here:
+## File Location
 
 - [kindrick_ems_branching_test_guide.md](/Users/kushika/Documents/New%20project/kindrick_ems_branching_test_guide.md)
+
