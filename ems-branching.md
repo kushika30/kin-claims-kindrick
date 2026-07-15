@@ -2,12 +2,6 @@
 
 This guide documents how the current Twilio EMS function works and how to test every branch using Postman or Regal SMS test logic.
 
-Primary implementation:
-
-- [kindrick_ems_branching_function.js](/Users/kushika/Documents/New%20project/kindrick_ems_branching_function.js)
-
-If you are using the newer deployed Twilio function with debug output, this guide matches that behavior:
-
 - Response shape uses `ems_path`, `next_step`, and `reason`
 - `DEBUG_MODE=true` adds a `debug` block
 - `current_time` can be ISO format or Regal's human-readable format like `Friday, July 10, 2026 at 03:04:56 PM UTC`
