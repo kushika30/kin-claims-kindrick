@@ -484,6 +484,3 @@ When testing through Regal:
 | G | older than 7 days | Wind | any | any | any | any | any | any | any | `none / 20` |
 | H | within 7 days | not Wind | any | any | any | any | any | any | any | `none / 20` |
 
-## File Location
-
-- [kindrick_ems_branching_test_guide.md](/Users/kushika/Documents/New%20project/kindrick_ems_branching_test_guide.md)
