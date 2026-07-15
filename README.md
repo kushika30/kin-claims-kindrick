@@ -1,417 +1,374 @@
-# Kindrick EMS Function Documentation
+# Regal Voice Agent Guide: Using the `determine_ems_path` Twilio Function
 
-This document explains the `determine_ems_path` function in plain language for Kin stakeholders. It is written for business users, operations teams, QA, and anyone reviewing how the SMS claim intake flow works without needing to read code.
+This document is the go-to analyst guide for using the `determine_ems_path` Twilio function inside a Regal voice agent.
 
-## What This Function Does
+It explains:
+- what the function does
+- when the voice agent should call it
+- what EMS-specific variables the prompt must populate
+- how to configure the Regal custom action
+- how the roof-damage qualifier works
+- how mixed exterior damage should be handled
+- how to QA the implementation
 
-The function decides whether the SMS claims agent should ask the customer about emergency mitigation services, and if so, which EMS question to ask.
+This guide assumes:
+- the voice agent uses dedicated EMS variables
+- the Twilio function uses normalized payload keys
+- `exterior_damage` may contain multiple comma-separated enums
+- roof qualification is triggered when the exterior list includes `roof_damage_visible` or `roof_damage_suspected`
 
-It does not talk to the customer directly.
+---
 
-It does not file the claim.
+## 1. What This Function Does
 
-It only makes one routing decision:
+The `determine_ems_path` function decides whether the agent should offer emergency mitigation services and, if so, which EMS path to follow.
 
-- Skip EMS entirely
-- Ask about board-up only
-- Ask about roof tarping only
-- Ask about both board-up and roof tarping
-
-## Why This Function Exists
-
-Without this function, the SMS agent would have to reason through several business rules on its own. That makes outcomes less consistent.
-
-This function makes the EMS decision in a deterministic way so the same inputs always produce the same result.
-
-## Where It Fits In The SMS Flow
-
-The SMS agent collects claim details in this order:
-
-1. Cause of loss
-2. Date of loss
-3. Damage description
-4. Whether the home is livable
-
-Immediately after livability is collected, the agent calls `determine_ems_path`.
-
-The function returns the EMS routing result, and the agent uses that result to decide the next step.
-
-## What The Agent Does With The Result
-
-The function returns one of four possible `ems_path` values:
-
+It returns one of four values:
 - `none`
 - `board_up_only`
 - `roof_tarping_only`
 - `both`
 
-The SMS agent then maps those to the next step:
+The function does **not**:
+- speak to the customer
+- file the claim
+- replace the rest of the intake flow
 
-- `none` -> skip EMS and go to the final confirmation step
-- `board_up_only` -> ask the board-up question
-- `roof_tarping_only` -> ask the roof tarping question
-- `both` -> ask the combined board-up and/or roof tarping question
+It only makes the EMS routing decision.
 
-## Business Rules In Plain English
+---
 
-The function evaluates the claim in the following order.
+## 2. Why Use Separate EMS Variables
 
-### Rule 1: Date of Loss
+The EMS variables should be separate from the main collected claim variables.
 
-The loss must be within 7 days.
+Recommended EMS variables:
+- `[ems_loss_date]`
+- `[ems_loss_type]`
+- `[ems_interior_damage]`
+- `[ems_exterior_damage]`
+- `[ems_loss_description]`
+- `[ems_derived_interior_room_bucket]`
+- `[ems_tree_on_home]`
+- `[ems_windows_doors_damaged]`
 
-If the loss is older than 7 days, the function returns:
+Why this is useful:
+- EMS routing can use tightly normalized values
+- the claim creation flow can keep broader collected variables
+- the EMS function stays stable even if claim-field collection changes later
+- analysts can debug EMS inputs independently from the larger claim flow
 
-- `ems_path = none`
+Important:
+- the Twilio code does **not** need to change if Regal maps these EMS variables into the same payload keys the function already expects
 
-### Rule 2: Cause of Loss
+---
 
-The loss type must be `Wind`.
+## 3. Where The Function Belongs In The Voice Flow
 
-If the cause is anything other than `Wind`, the function returns:
+The function should be called **after** the agent has collected the facts needed for EMS routing.
 
-- `ems_path = none`
+Recommended order:
+1. Cause of loss
+2. Date of loss
+3. Damage description
+4. Interior room clarification if needed
+5. Personal property damage
+6. Livability
+7. Call `determine_ems_path`
+8. Use the result to choose the next EMS step
 
-Examples that will skip EMS:
+Do not call the function too early.
 
-- `Water Damage`
-- `Hail`
-- `Flood`
-- `Fire`
+The prompt should explicitly instruct the agent to:
+- call the action after livability is collected
+- wait for the result
+- follow the result exactly
+- not manually reason through EMS eligibility after the function returns
 
-### Rule 3: Early Step 14 Flags
+---
 
-If any of the following are true, the function goes to the narrower Step 14-style check:
+## 4. EMS Variables The Prompt Must Populate
 
-- HO6 is true
-- MH3 is true
-- Tree on home is true
-- Tile roof is true
+### EMS-specific variables
+- `[ems_loss_date]`
+- `[ems_loss_type]`
+- `[ems_interior_damage]`
+- `[ems_exterior_damage]`
+- `[ems_loss_description]`
+- `[ems_derived_interior_room_bucket]`
+- `[ems_tree_on_home]`
+- `[ems_windows_doors_damaged]`
 
-At that point:
+### Other conversation variables
+- `[collected_personal_property_damage]`
+- `[collected_livable]`
+- `[collected_unlivable_reason]`
 
-- If windows or doors are damaged, return `board_up_only`
-- If windows or doors are not damaged, return `none`
+### Contact attributes used by the EMS action
+- `{{contact.customProperties.HO6}}`
+- `{{contact.customProperties.MH3}}`
+- `{{contact.customProperties.tileRoof}}`
+- `{{contact.customProperties.RSPS}}`
 
-### Rule 4: RSPS and Window/Door Check
+### Time value
+- `{{current_time}}`
 
-RSPS does not mean the function should immediately offer both services.
+---
 
-The intended business logic is:
+## 5. Input Normalization Rules
 
-If RSPS is false:
+## 5.1 `ems_loss_type`
 
-- Roof damage can support roof tarping
-- The function should still check whether windows or doors are damaged
-- If only roof damage exists, return `roof_tarping_only`
-- If only windows or doors are damaged, return `board_up_only`
-- If both roof damage and windows or doors damage exist, return `both`
+Normalize wind-related answers to:
+- `Wind`
 
-If RSPS is true:
+Examples that should map to `Wind`:
+- wind
+- windstorm
+- storm winds
+- wind damage
 
-- The function uses interior room count to decide whether roof tarping is eligible
-- The function should still check whether windows or doors are damaged before deciding the final EMS path
+The function only routes into EMS when the normalized loss type is wind.
 
-### Rule 5: Interior Damage Count When RSPS Is True
+---
 
-If RSPS is true and there are 0 or 1 interior damage areas:
-
-- Roof tarping should not be offered based on room count
-- The function should still do the windows/doors check
-- If windows or doors are damaged, return `board_up_only`
-- If windows or doors are not damaged, return `none`
-
-If RSPS is true and there are 2 or more interior damage areas:
-
-- Roof tarping is eligible
-- The function should still do the windows/doors check
-- If windows or doors are damaged, return `both`
-- If windows or doors are not damaged, return `roof_tarping_only`
-
-## Inputs The Function Uses
-
-The function uses the following values from the SMS conversation and contact profile.
-
-### Conversation Values
-
-- `loss_date`
-- `current_time`
-- `loss_type`
-- `interior_damage`
-- `windows_doors_damaged`
-- `tree_on_home`
-
-### Contact Profile Values
-
-- `HO6`
-- `MH3`
-- `tileRoof`
-- `RSPS`
-
-## Expected Input Formats
-
-### `loss_date`
+## 5.2 `ems_loss_date`
 
 Expected format:
-
 - `YYYY-MM-DD`
 
 Example:
+- `2026-07-13`
 
-- `2026-07-09`
+The prompt should normalize natural speech into that format before the action is called whenever possible.
 
-This is important. The date should already be normalized by the SMS agent before it calls the function.
+---
 
-### `current_time`
+## 5.3 `ems_interior_damage`
 
-The function currently supports either of these:
+This should be a comma-separated list of normalized interior enums.
 
-- ISO timestamp, such as `2026-07-10T14:00:00Z`
-- Regal-style human readable time, such as `Friday, July 10, 2026 at 03:04:56 PM UTC`
-
-### `loss_type`
-
-This should match the loss type chosen by the SMS agent.
-
-The function treats this value case-insensitively for the purpose of checking whether it is `Wind`.
-
-These all behave the same:
-
-- `Wind`
-- `wind`
-- `WIND`
-
-Any non-wind value will skip EMS.
-
-### `interior_damage`
-
-This should be a comma-separated list of interior damage values.
+Recommended values:
+- `kitchen`
+- `bathroom`
+- `laundry_room`
+- `garage`
+- `basement`
+- `attic`
+- `bedroom`
+- `common_area`
+- `wall`
+- `flooring`
+- `ceiling`
+- `living_room`
+- `dining_room`
+- `other`
 
 Examples:
-
+- `bedroom`
+- `ceiling, bedroom`
+- `kitchen, dining_room`
 - `""`
-- `ceiling`
-- `kitchen,bedroom`
-- `kitchen, bedroom, ceiling`
 
-Spacing after commas does not matter. The function trims spaces before counting rooms.
+If no interior damage is mentioned:
+- set `[ems_interior_damage] = ""`
 
-### Boolean Fields
-
-These fields are treated as booleans:
-
-- `ho6`
-- `mh3`
-- `tree_on_home`
-- `tile_roof`
-- `rsps`
-- `windows_doors_damaged`
-
-The function treats these values as `true`:
-
-- `true`
-- `yes`
-- `1`
-
-The function treats everything else as `false`, including:
-
-- `false`
-- `no`
-- `0`
-- empty string
+Do not use:
 - `None`
 - `none`
-- `False`
 
-This behavior is intentionally forgiving, but it means values like `None` are effectively treated as false.
+---
 
-## Case Sensitivity
+## 5.4 `ems_derived_interior_room_bucket`
 
-### Not case-sensitive
+Allowed values:
+- `zero_or_one_room`
+- `multiple_rooms`
 
-- `loss_type` for the wind check
-- boolean-like values such as `True`, `TRUE`, `yes`, or `FALSE`
+Rules:
+- use `zero_or_one_room` for 0 or 1 damaged interior room
+- use `multiple_rooms` for 2 or more damaged interior rooms
 
-### Effectively case-sensitive in business meaning
+Do not use:
+- `0`
+- `1`
+- `2`
+- `one room`
+- `two rooms`
 
-- Interior damage values should still be sent in the expected standard format from the SMS agent, even though the room count logic mainly just counts entries
-- Contact property names in Regal and Twilio should match exactly at the configuration level
+If the caller is vague, the prompt should ask a follow-up.
 
-## What Happens On Failure
+Examples:
+- "just one bedroom" -> `zero_or_one_room`
+- "kitchen and two bedrooms" -> `multiple_rooms`
 
-If the function cannot use the input correctly, it returns an error instead of an EMS path.
+---
 
-Common failure modes:
+## 5.5 `ems_tree_on_home`
 
-### Missing Required Fields
+Boolean:
+- `true` only if a tree or large branch fell on the house or roof
+- otherwise `false`
 
-The function returns HTTP 400 if any of these are missing:
+This should stay separate from exterior damage classification.
 
-- `loss_date`
-- `current_time`
-- `loss_type`
-- `windows_doors_damaged`
-- `tree_on_home`
+---
 
-### Unparseable Dates
+## 5.6 `ems_windows_doors_damaged`
 
-The function returns HTTP 400 if it cannot parse:
+Boolean:
+- `true` only if windows or doors were damaged
+- otherwise `false`
 
-- `loss_date`
-- `current_time`
+Important:
+- even if `[ems_exterior_damage]` includes `windows_or_doors`, the boolean must still be captured separately because the function uses the boolean field for routing
 
-### Missing Shared Secret
+---
 
-The function returns HTTP 500 if the Twilio environment variable `REGAL_SHARED_SECRET` is not set.
+## 5.7 `ems_exterior_damage`
 
-### Invalid Shared Secret
+This is a comma-separated list of normalized exterior enums.
 
-The function returns HTTP 401 if the inbound `x-regal-secret` header does not match the configured shared secret.
+Recommended values:
+- `roof_damage_visible`
+- `roof_damage_suspected`
+- `windows_or_doors`
+- `garage_door`
+- `exterior_siding`
+- `tree_on_structure`
+- `solar_panel`
 
-### Unexpected Internal Error
+Examples:
+- `roof_damage_visible`
+- `roof_damage_suspected, exterior_siding`
+- `windows_or_doors, garage_door`
+- `roof_damage_visible, windows_or_doors, exterior_siding`
+- `""`
 
-The function returns HTTP 500 if something unexpected happens during processing.
+If there is no exterior damage:
+- set `[ems_exterior_damage] = ""`
 
-## What The SMS Agent Does If The Function Fails
+Do not use:
+- `None`
+- `none`
 
-The prompt currently tells the SMS agent:
+---
 
-- If the function fails or returns an error, go directly to Step 20
+## 6. How The Roof Qualifier Works
 
-In practical terms, that means:
+This is the most important rule in the updated function.
 
-- the agent skips EMS
-- the agent continues to claim confirmation
+The function treats a claim as roof-qualified when `[ems_exterior_damage]` includes either:
+- `roof_damage_visible`
+- `roof_damage_suspected`
 
-This is a safe fallback behavior because it avoids offering the wrong EMS option when the system is uncertain.
+Because the function now parses comma-separated exterior enums, mixed cases work correctly.
 
-## How To Tell Whether The Function Was Called
+Examples that **are roof-qualified**:
+- `roof_damage_visible`
+- `roof_damage_suspected`
+- `roof_damage_visible, exterior_siding`
+- `roof_damage_visible, windows_or_doors`
+- `roof_damage_suspected, garage_door, solar_panel`
 
-You can tell the function was called if any of the following are available:
-
-- Regal test logic shows an action invocation for `determine_ems_path`
-- Regal shows the request payload and action result
-- Twilio debug response shows the `debug` block
-- Backend or Datadog logs show an outbound call to the Twilio endpoint
-
-## How The SMS Agent “Picks This Up”
-
-The SMS agent does not automatically know the EMS path.
-
-Instead, it does this:
-
-1. Collect the required conversation data
-2. Call `determine_ems_path`
-3. Read the returned `ems_path`
-4. Continue to the correct next step
-
-This means the function only works correctly if both pieces are correct:
-
-- the prompt must clearly instruct the agent to call the function
-- the custom action configuration must correctly send the right payload fields
-
-## Examples
-
-### Example 1: Skip EMS
-
-Input summary:
-
-- Loss date within 7 days
-- Loss type = `Water Damage`
-
-Result:
-
-- `ems_path = none`
-- `next_step = 20`
-
-Reason:
-
-- only wind losses continue into EMS logic
-
-### Example 2: Board-Up Only
-
-Input summary:
-
-- Loss type = `Wind`
-- Within 7 days
-- Windows or doors damaged = true
-- HO6 = true
-
-Result:
-
-- `ems_path = board_up_only`
-- `next_step = 16`
-
-### Example 3: Roof Tarping Only
-
-Input summary:
-
-- Loss type = `Wind`
-- Within 7 days
-- No early Step 14 flags
-- RSPS = true
-- Interior damage = `kitchen,bedroom`
-- Windows or doors damaged = false
-
-Result:
-
-- `ems_path = roof_tarping_only`
-- `next_step = 17`
-
-### Example 4: Both
-
-Input summary:
-
-- Loss type = `Wind`
-- Within 7 days
-- No early Step 14 flags
-- RSPS = false
-
-Result:
-
-- `ems_path = both`
-- `next_step = 18`
-
-## QA Checklist
-
-When validating the behavior, confirm:
-
-- the action was invoked
-- the request payload matches the conversation
-- `loss_type` is what the agent actually mapped
-- booleans were normalized as expected
-- `current_time` was parseable
-- the returned `ems_path` matches the business rules
-
-## Operational Notes
-
-### Important Configuration Detail
-
-In Regal:
-
-- prompt variables may use bracket notation such as `[collected_loss_date]`
-- custom action payload values still need Regal handlebar syntax such as `{{variables.collected_loss_date}}`
-
-These are not interchangeable.
-
-### Debug Mode
-
-If Twilio `DEBUG_MODE=true`, the function includes extra debugging detail in the response:
-
-- raw received payload
-- normalized values
-- chosen route
-
-This is useful for QA and troubleshooting but should be treated as internal debugging information.
-
-## Suggested Audience
-
-This document is appropriate for:
-
-- Kin operations
-- product managers
-- QA
-- implementation teams
-- support teams reviewing behavior
-
-It is not written for policyholders or external customers.
+Examples that are **not roof-qualified**:
+- `windows_or_doors`
+- `garage_door`
+- `exterior_siding`
+- `windows_or_doors, exterior_siding`
+- `""`
+
+### Analyst takeaway
+If the caller reports roof damage plus other exterior damage, include the roof enum in the list.
+
+Example:
+- caller says: "The wind damaged the roof and the siding."
+- set `[ems_exterior_damage] = roof_damage_visible, exterior_siding`
+
+That will still correctly trigger the roof qualifier.
+
+---
+
+## 7. High-Level Business Logic
+
+The function checks conditions in this order.
+
+### 1. Date of loss
+If the loss is older than 7 days:
+- return `none`
+
+### 2. Cause of loss
+If the loss type is not wind:
+- return `none`
+
+### 3. Step-14-style override conditions
+If any of these are true:
+- `HO6 = true`
+- `MH3 = true`
+- `ems_tree_on_home = true`
+- `tileRoof = true`
+
+Then the function only checks windows and doors:
+- windows/doors damaged -> `board_up_only`
+- no windows/doors damage -> `none`
+
+### 4. Roof qualifier
+If no roof-qualified exterior damage is present:
+- windows/doors damaged -> `board_up_only`
+- no windows/doors damage -> `none`
+
+### 5. RSPS false
+If roof-qualified exterior damage is present and `RSPS = false`:
+- roof tarping is eligible
+- windows/doors damaged -> `both`
+- no windows/doors damage -> `roof_tarping_only`
+
+### 6. RSPS true
+If roof-qualified exterior damage is present and `RSPS = true`:
+- `zero_or_one_room` -> no roof tarping
+- `multiple_rooms` -> roof tarping eligible
+
+Then:
+- no roof tarping + windows damaged -> `board_up_only`
+- no roof tarping + no windows damage -> `none`
+- roof tarping + windows damaged -> `both`
+- roof tarping + no windows damage -> `roof_tarping_only`
+
+---
+
+## 8. Regal Custom Action Configuration
+
+Recommended action configuration:
+- Action name: `determine_ems_path`
+- Method: `POST`
+- Header: `Content-Type: application/json`
+- Header: `x-regal-secret: <shared secret>`
+- Endpoint: your deployed Twilio Function URL
+
+Important:
+- the Regal shared secret must match `REGAL_SHARED_SECRET` in Twilio exactly
+- the action should be called after livability is collected
+- the prompt should wait for the result before continuing
+
+---
+
+## 9. Regal Payload To Use
+
+Use this payload in Regal:
+
+```json
+{
+  "loss_date": "{{variables.ems_loss_date}}",
+  "current_time": "{{current_time}}",
+  "loss_type": "{{variables.ems_loss_type}}",
+  "ho6": "{{contact.customProperties.HO6}}",
+  "mh3": "{{contact.customProperties.MH3}}",
+  "tree_on_home": "{{variables.ems_tree_on_home}}",
+  "tile_roof": "{{contact.customProperties.tileRoof}}",
+  "rsps": "{{contact.customProperties.RSPS}}",
+  "interior_damage": "{{variables.ems_interior_damage}}",
+  "exterior_damage": "{{variables.ems_exterior_damage}}",
+  "loss_description": "{{variables.ems_loss_description}}",
+  "derived_interior_room_bucket": "{{variables.ems_derived_interior_room_bucket}}",
+  "windows_doors_damaged": "{{variables.ems_windows_doors_damaged}}"
+}
